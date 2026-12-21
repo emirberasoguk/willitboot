@@ -5,13 +5,30 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   suite:
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
     container: opensuse/tumbleweed
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: gcc, cxx: g++, flags: -Werror }
+          - { name: clang, cxx: clang++, flags: -Werror }
+          - { name: sanitizers, cxx: g++, flags: "-Werror -fsanitize=address,undefined" }
     steps:
-      - run: zypper --non-interactive install git tar gzip gcc-c++ cmake ninja libsolv-devel
-      - uses: actions/checkout@v5
-      - run: cmake -B build -G Ninja -DCMAKE_CXX_FLAGS=-Werror && cmake --build build
+      # git and tar are for actions/checkout, which runs inside the container.
+      - run: >
+          zypper --non-interactive install --no-recommends
+          git tar gzip gcc-c++ clang cmake ninja libsolv-devel ShellCheck
+      - uses: actions/checkout@v7
+      - run: cmake -B build -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} "-DCMAKE_CXX_FLAGS=${{ matrix.flags }}"
+      - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure
+      - run: shellcheck tests/*.sh
