@@ -9,8 +9,8 @@ tool=${1:-$(dirname "$0")/../build/dup-guard}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/cache" "$work/lib"
-cp -r /var/cache/zypp/{solv,raw} "$work/cache"
-cp -r /var/lib/zypp/. "$work/lib" 2>/dev/null || true
+cp -R /var/cache/zypp/{solv,raw} "$work/cache"
+cp -R /var/lib/zypp/. "$work/lib" 2>/dev/null || true
 
 export work LC_ALL=C
 unshare --user --map-root-user --mount bash -c '
