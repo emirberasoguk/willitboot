@@ -1,0 +1,31 @@
+cmake_minimum_required(VERSION 3.20)
+project(dup-guard VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE RelWithDebInfo)
+endif()
+
+include(GNUInstallDirs)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(SOLV REQUIRED IMPORTED_TARGET libsolv)
+
+add_library(core STATIC src/checks.cpp src/system.cpp src/update.cpp)
+target_include_directories(core PUBLIC src)
+target_link_libraries(core PUBLIC PkgConfig::SOLV)
+target_compile_options(core PUBLIC -Wall -Wextra)
+
+add_executable(dup-guard src/main.cpp)
+target_link_libraries(dup-guard PRIVATE core)
+target_compile_definitions(dup-guard PRIVATE VERSION="${PROJECT_VERSION}")
+install(TARGETS dup-guard RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+include(CTest)
+if(BUILD_TESTING)
+  pkg_check_modules(SOLVEXT REQUIRED IMPORTED_TARGET libsolvext)
+  add_executable(tests tests/tests.cpp)
+  target_link_libraries(tests PRIVATE core PkgConfig::SOLVEXT)
+  add_test(NAME tests COMMAND tests)
+endif()
