@@ -1,0 +1,17 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    container: opensuse/tumbleweed
+    steps:
+      - run: zypper --non-interactive install git tar gzip gcc-c++ cmake ninja libsolv-devel
+      - uses: actions/checkout@v5
+      - run: cmake -B build -G Ninja -DCMAKE_CXX_FLAGS=-Werror && cmake --build build
+      - run: ctest --test-dir build --output-on-failure
