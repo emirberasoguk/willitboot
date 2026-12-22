@@ -1,12 +1,17 @@
-# dup-guard
+# willitboot
 
-Says what `zypper dup` would do to your **next boot**, before you run it.
+Will this machine still boot properly after the update? Find out **before** you install it.
 
+willitboot simulates the system update and checks what would be left installed: kernel modules
+that do not fit the new kernel, missing boot packages, a full boot partition, no way to roll back.
+It is meant for rolling-release distributions. openSUSE Tumbleweed works today, Arch is next.
+
+[![test](https://github.com/emirberasoguk/willitboot/actions/workflows/test.yml/badge.svg)](https://github.com/emirberasoguk/willitboot/actions/workflows/test.yml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 ```console
-$ dup-guard
-dup-guard  (150 package changes, running 7.3.8-1-default)
+$ willitboot
+willitboot  (150 package changes, running 7.3.8-1-default)
   ✓ nvidia-open-driver-G06-signed-kmp-default matches kernel 7.3.9-1-default
   ✓ NVIDIA module and userspace are both 580.196.11
   ✓ DKMS can build for 7.3.9-1-default
@@ -21,12 +26,12 @@ nothing blocks the update
 
 It changes nothing, needs no root and no network, and takes about half a second.
 
-> **Status:** 0.1.0, openSUSE Tumbleweed only. Checked on one machine (NVIDIA open driver,
+> **Status:** 0.1.0, openSUSE Tumbleweed only so far. Checked on one machine (NVIDIA open driver,
 > GRUB with BLS, btrfs), where the simulated update was identical to zypper's own: 150 of 150
 > changes. The failure cases are covered by tests that run the real solver on small made-up
-> repositories. Arch is planned next.
+> repositories.
 
-## Why zypper does not warn you
+## Why the package manager does not warn you
 
 An NVIDIA kernel module package does not depend on a kernel version. It only requires the
 kernel symbols it was built against. Tumbleweed keeps the previous kernel installed, and that
@@ -34,7 +39,7 @@ kernel still provides those symbols. So when a new kernel reaches the repository
 matching module does, every dependency is satisfied, zypper reports no problem, and the next
 boot starts the new kernel without a GPU driver.
 
-dup-guard runs the same solver on the same cached metadata, then looks at what is left
+willitboot runs the same solver on the same cached metadata, then looks at what is left
 installed afterwards:
 
 - kernel modules (KMP) that do not fit the newest kernel
@@ -52,13 +57,13 @@ The exact rules are in [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md).
 ```console
 $ sudo zypper install gcc-c++ cmake ninja libsolv-devel
 $ cmake -B build -G Ninja && cmake --build build
-$ ./build/dup-guard
+$ ./build/willitboot
 ```
 
 The metadata should be fresh, so run `sudo zypper refresh` first.
 
 Exit status: `0` nothing blocks, `1` could not check, `2` do not update yet. That makes this
-safe: `dup-guard && sudo zypper dup`.
+safe: `willitboot && sudo zypper dup`.
 
 ## Limits
 

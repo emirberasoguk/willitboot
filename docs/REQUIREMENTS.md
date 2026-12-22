@@ -5,7 +5,7 @@ where a requirement lives.
 
 ## Purpose
 
-Say, before `zypper dup` runs, what would break the **next boot**. Report only: dup-guard
+Say, before `zypper dup` runs, what would break the **next boot**. Report only: willitboot
 never installs, locks, refreshes or deletes anything.
 
 ## Functional
@@ -28,7 +28,7 @@ never installs, locks, refreshes or deletes anything.
 
 - Same style as hotspotd: `✓`, `!`, `✗`, detail lines, and a `fix:` line for whatever the user can act on.
 - Colour only on a terminal, never with `NO_COLOR`.
-- Exit `0`: nothing blocks. `1`: dup-guard could not check. `2`: at least one `✗`.
+- Exit `0`: nothing blocks. `1`: willitboot could not check. `2`: at least one `✗`.
 - Something that could not be read is reported as unknown, never as `✓`.
 
 ## Non-functional

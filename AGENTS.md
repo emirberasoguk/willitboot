@@ -1,6 +1,7 @@
-# dup-guard: notes for AI assistants
+# willitboot: notes for AI assistants
 
-Read-only checker that says what `zypper dup` would do to the next boot. What it must do is in
+Read-only checker that says what a system update would do to the next boot. Only `zypper dup` on
+openSUSE Tumbleweed is supported so far; keep names and wording distribution-neutral where possible. What it must do is in
 [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md); keep the R-ids in tests and update that file first
 when behaviour changes.
 
@@ -8,8 +9,8 @@ when behaviour changes.
 
     cmake -B build -G Ninja && cmake --build build
     ctest --test-dir build --output-on-failure
-    ./build/dup-guard            # safe on a live system, never writes
-    ./build/dup-guard --list     # the simulated transaction
+    ./build/willitboot            # safe on a live system, never writes
+    ./build/willitboot --list     # the simulated transaction
     tests/compare-zypper.sh      # the same transaction from the real zypper, without root
 
 Run `compare-zypper.sh` after any change to `src/update.cpp`. Unit tests cannot tell whether the
