@@ -74,7 +74,14 @@ jobs:
           pattern: dist-*
           merge-multiple: true
           path: dist
-      - run: cd dist && sha256sum -- * > SHA256SUMS
+      # No version in the names, so releases/latest/download/<name> always works.
+      - name: rename the packages and write the checksums
+        run: |
+          cd dist
+          mv ./*.rpm willitboot-tumbleweed.x86_64.rpm
+          mv ./*.pkg.tar.zst willitboot-arch-x86_64.pkg.tar.zst
+          mv ./*.tar.gz willitboot-linux-x86_64.tar.gz
+          sha256sum -- * > SHA256SUMS
       - run: >-
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
           --notes "The packages are not signed. SHA256SUMS detects a broken download, it does not prove the origin."

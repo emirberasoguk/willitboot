@@ -56,12 +56,21 @@ left installed afterwards:
 
 ## Install
 
-The [releases](https://github.com/emirberasoguk/willitboot/releases) have an RPM for Tumbleweed and
-a package for Arch and its derivatives, both x86_64. They are not signed.
+The packages are for x86_64 and are not signed. The links always point to the latest
+[release](https://github.com/emirberasoguk/willitboot/releases).
 
-```console
-$ sudo zypper install --allow-unsigned-rpm ./willitboot-*.x86_64.rpm     # Tumbleweed
-$ sudo pacman -U ./willitboot-*-x86_64.pkg.tar.zst                       # Arch
+**openSUSE Tumbleweed** ([RPM](https://github.com/emirberasoguk/willitboot/releases/latest/download/willitboot-tumbleweed.x86_64.rpm))
+
+```sh
+curl -fLO https://github.com/emirberasoguk/willitboot/releases/latest/download/willitboot-tumbleweed.x86_64.rpm
+sudo zypper install --allow-unsigned-rpm ./willitboot-tumbleweed.x86_64.rpm
+```
+
+**Arch and derivatives** ([package](https://github.com/emirberasoguk/willitboot/releases/latest/download/willitboot-arch-x86_64.pkg.tar.zst))
+
+```sh
+curl -fLO https://github.com/emirberasoguk/willitboot/releases/latest/download/willitboot-arch-x86_64.pkg.tar.zst
+sudo pacman -U ./willitboot-arch-x86_64.pkg.tar.zst
 ```
 
 If pacman says that `libalpm.so` is missing, your pacman is older or newer than the package. Build
