@@ -11,8 +11,8 @@ permissions:
   contents: read
 
 jobs:
-  suite:
-    name: ${{ matrix.name }}
+  tumbleweed:
+    name: tumbleweed, ${{ matrix.name }}
     runs-on: ubuntu-latest
     container: opensuse/tumbleweed
     strategy:
@@ -36,4 +36,11 @@ jobs:
       - run: cmake -B build -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} "-DCMAKE_CXX_FLAGS=${{ matrix.flags }}"
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure
-      - run: shellcheck tests/*.sh
+      - run: shellcheck tests/*.sh tests/containers/*.sh
+
+  # Needs a prepared old system to update, so it uses the same container as on a developer's machine.
+  arch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: tests/containers/run.sh arch
