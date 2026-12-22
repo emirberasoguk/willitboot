@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(dup-guard VERSION 0.1.0 LANGUAGES CXX)
+project(willitboot VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -17,10 +17,10 @@ target_include_directories(core PUBLIC src)
 target_link_libraries(core PUBLIC PkgConfig::SOLV)
 target_compile_options(core PUBLIC -Wall -Wextra)
 
-add_executable(dup-guard src/main.cpp)
-target_link_libraries(dup-guard PRIVATE core)
-target_compile_definitions(dup-guard PRIVATE VERSION="${PROJECT_VERSION}")
-install(TARGETS dup-guard RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+add_executable(willitboot src/main.cpp)
+target_link_libraries(willitboot PRIVATE core)
+target_compile_definitions(willitboot PRIVATE VERSION="${PROJECT_VERSION}")
+install(TARGETS willitboot RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES README.md LICENSE DESTINATION ${CMAKE_INSTALL_DOCDIR})
 
 include(CTest)

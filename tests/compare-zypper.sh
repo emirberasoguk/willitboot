@@ -5,7 +5,7 @@
 # zypp's cache. Nothing on the system is written and no privileges are gained.
 set -euo pipefail
 
-tool=${1:-$(dirname "$0")/../build/dup-guard}
+tool=${1:-$(dirname "$0")/../build/willitboot}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/cache" "$work/lib"
@@ -33,5 +33,5 @@ awk '
 ' "$work/zypper.txt" | sort > "$work/expected"
 "$tool" --list | cut -d' ' -f1,2 | sort > "$work/actual"
 
-echo "zypper: $(wc -l < "$work/expected") changes, dup-guard: $(wc -l < "$work/actual")"
+echo "zypper: $(wc -l < "$work/expected") changes, willitboot: $(wc -l < "$work/actual")"
 diff "$work/expected" "$work/actual" && echo "identical"

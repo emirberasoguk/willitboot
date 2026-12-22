@@ -131,7 +131,7 @@ void check_modules(const Update& u, const std::vector<Kernel>& kernels, Findings
         }
         if (built_at_install(name)) {
             out.push_back({Status::Warn, name + " is compiled during installation",
-                           "dup-guard cannot tell in advance whether that succeeds for " + kernel->release + ".",
+                           "willitboot cannot tell in advance whether that succeeds for " + kernel->release + ".",
                            "after the update, before rebooting: modinfo -k " + kernel->release + " nvidia"});
             continue;
         }

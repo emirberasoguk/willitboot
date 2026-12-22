@@ -30,7 +30,7 @@ static int failures = 0;
 struct TempDir {
     fs::path path;
     TempDir() {
-        std::string t = (fs::temp_directory_path() / "dup-guard-XXXXXX").string();
+        std::string t = (fs::temp_directory_path() / "willitboot-XXXXXX").string();
         path = mkdtemp(t.data());
     }
     ~TempDir() { fs::remove_all(path); }

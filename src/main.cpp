@@ -14,8 +14,8 @@ namespace {
 constexpr int kOk = 0, kError = 1, kBlocked = 2;
 
 constexpr const char* kHelp =
-    "usage: dup-guard [--list] [--version] [--help]\n\n"
-    "Says what `zypper dup` would do to the next boot. Changes nothing, needs no root.\n\n"
+    "usage: willitboot [--list] [--version] [--help]\n\n"
+    "Says what a system update (zypper dup) would do to the next boot. Changes nothing, needs no root.\n\n"
     "  --list     print the simulated package changes and exit\n\n"
     "exit status: 0 nothing blocks, 1 could not check, 2 do not update yet\n";
 
@@ -33,7 +33,7 @@ int print_report(const Update& u, const System& s) {
     static const char* const marks[] = {"✓", "!", "✗"};
     static const char* const colors[] = {"\033[32m", "\033[33m", "\033[31m"};
 
-    std::cout << "dup-guard  (" << u.changes.size() << " package changes, running " << s.running_kernel << ")\n";
+    std::cout << "willitboot  (" << u.changes.size() << " package changes, running " << s.running_kernel << ")\n";
     bool blocked = false;
     for (const auto& f : run_checks(u, s)) {
         const int level = int(f.status);
@@ -57,13 +57,13 @@ int main(int argc, char** argv) {
         if (arg == "--list") {
             list = true;
         } else if (arg == "--version") {
-            std::cout << "dup-guard " VERSION "\n";
+            std::cout << "willitboot " VERSION "\n";
             return kOk;
         } else if (arg == "--help" || arg == "-h") {
             std::cout << kHelp;
             return kOk;
         } else {
-            std::cerr << "dup-guard: unknown argument " << arg << "\n\n" << kHelp;
+            std::cerr << "willitboot: unknown argument " << arg << "\n\n" << kHelp;
             return kError;
         }
     }
@@ -73,7 +73,7 @@ int main(int argc, char** argv) {
         print_list(update);
         return kOk;
     } catch (const std::exception& e) {
-        std::cerr << "dup-guard: " << e.what() << '\n';
+        std::cerr << "willitboot: " << e.what() << '\n';
         return kError;
     }
 }
