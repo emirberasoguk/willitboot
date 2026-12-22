@@ -20,7 +20,7 @@ unshare --user --map-root-user --mount bash -c '
     zypper --non-interactive --no-refresh dup --dry-run --details
 ' > "$work/zypper.txt" 2>&1 || { tail -20 "$work/zypper.txt"; exit 1; }
 
-# Section headers say what happens; package names are the unindented lines below them.
+# Section headers say what happens; package names are the unindented lines below them, versions follow.
 awk '
     /^The following .*packages? .*upgraded/   { verb = "upgrade"; next }
     /^The following .*packages? .*downgraded/ { verb = "downgrade"; next }
@@ -29,9 +29,11 @@ awk '
     /^The following .*packages? .*(change|reinstalled)/ { verb = "replace"; next }
     /^The following|^[0-9]+ .*packages? /     { verb = ""; next }
     /^$/                                      { verb = ""; next }
-    verb && /^[^[:space:]]/                   { print verb, $1 }
+    verb && /^[^[:space:]]/                   { name = $1; next }
+    # The line below a name: "1.0-1 -> 1.1-1  x86_64  repo  vendor", or one version.
+    verb && name { print verb, name, (verb == "remove" ? "-" : $2 == "->" ? $3 : $1); name = "" }
 ' "$work/zypper.txt" | sort > "$work/expected"
-"$tool" --list | cut -d' ' -f1,2 | sort > "$work/actual"
+"$tool" --list | awk '{ print $1, $2, $4 }' | sort > "$work/actual"
 
 echo "zypper: $(wc -l < "$work/expected") changes, willitboot: $(wc -l < "$work/actual")"
 diff "$work/expected" "$work/actual" && echo "identical"
