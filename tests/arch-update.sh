@@ -1,9 +1,14 @@
 #!/bin/bash
-# Checks the Arch backend against pacman itself, on the real kernel update prepared in /old by
-# tests/containers/arch.Containerfile. Runs inside that container: tests/containers/run.sh
+# Checks the Arch backend against pacman itself, on the update prepared in /old. Runs inside a
+# container: tests/containers/run.sh
+#
+# usage: arch-update.sh TOOL DRIVER MODULE:KERNEL...
 set -euo pipefail
 
-tool=${1:-build/willitboot}
+tool=$1 driver=$2
+shift 2
+modules=() kernels=()
+for pair; do modules+=("${pair%:*}") kernels+=("${pair#*:}"); done
 conf=/old/etc/pacman.conf
 db=/old/var/lib/pacman
 work=$(mktemp -d)
@@ -36,34 +41,45 @@ modules_of() { pac -Fl "$1" | sed -n 's|^[^ ]* usr/lib/modules/\([^/]*\)/.*|\1|p
 say "full update: same packages as pacman"
 compare
 report
-for pair in "nvidia-open linux" "nvidia-open-lts linux-lts"; do
-    read -r module kernel <<< "$pair"
-    real=$(modules_of "$kernel")
-    echo "$kernel is really $real, $module is really for $(modules_of "$module")"
-    [ "$real" = "$(modules_of "$module")" ] || die "the archive itself is inconsistent"
-    expect "$module matches kernel $real"
+[ "$status" = 0 ] || die "expected exit status 0, got $status"
+expect "NVIDIA module and userspace are both"
+for i in "${!modules[@]}"; do
+    real=$(modules_of "${kernels[i]}")
+    echo "${kernels[i]} is really $real, ${modules[i]} is really for $(modules_of "${modules[i]}")"
+    [ "$real" = "$(modules_of "${modules[i]}")" ] || die "the repository itself is inconsistent"
+    expect "${modules[i]} matches kernel $real"
 done
 
-say "driver held back: pacman is content, the next boot is not"
-sed -i '/^\[options\]/a IgnorePkg = nvidia-open nvidia-open-lts nvidia-utils' "$conf"
-compare
-report
-[ "$status" = 2 ] || die "expected exit status 2, got $status"
-expect "No nvidia-open for kernel $(modules_of linux)"
-expect "No nvidia-open-lts for kernel $(modules_of linux-lts)"
+# Hold packages back. Either pacman refuses and the report has to say so, or pacman is content
+# and the report has to say what it overlooks: the messages given as arguments.
+held() {
+    sed -i "s/^IgnorePkg.*/IgnorePkg = $1/" "$conf"
+    shift
+    if pac -Sup > /dev/null 2>&1; then
+        echo "pacman is content"
+        compare
+        report
+        [ "$status" = 2 ] || die "expected exit status 2, got $status"
+        for message; do expect "$message"; done
+    else
+        echo "pacman refuses"
+        report
+        expect "dependency problem"
+    fi
+}
+sed -i '/^\[options\]/a IgnorePkg =' "$conf"
 
-say "kernel held back: the new driver does not fit the old kernel"
-sed -i 's/^IgnorePkg.*/IgnorePkg = linux linux-lts/' "$conf"
-compare
-report
-[ "$status" = 2 ] || die "expected exit status 2, got $status"
-expect "is built for $(modules_of linux)."
-expect "is built for $(modules_of linux-lts)."
+say "driver held back"
+messages=()
+for i in "${!modules[@]}"; do messages+=("No ${modules[i]} for kernel $(modules_of "${kernels[i]}")"); done
+held "${modules[*]} $driver" "${messages[@]}"
 
-say "only the module held back: pacman refuses"
-sed -i 's/^IgnorePkg.*/IgnorePkg = nvidia-open/' "$conf"
-if pac -Sup > /dev/null 2>&1; then die "pacman was expected to refuse"; fi
-report
-expect "dependency problem"
+say "kernel held back"
+messages=()
+for kernel in "${kernels[@]}"; do messages+=("is built for $(modules_of "$kernel")."); done
+held "${kernels[*]}" "${messages[@]}"
+
+say "only one module held back"
+held "${modules[0]}" "No ${modules[0]} for kernel"
 
 echo; echo "all passed"

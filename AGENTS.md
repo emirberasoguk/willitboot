@@ -12,7 +12,8 @@ when behaviour changes.
     ./build/willitboot            # safe on a live system, never writes
     ./build/willitboot --list     # the simulated transaction
     tests/compare-zypper.sh      # the same transaction from the real zypper, without root
-    tests/containers/run.sh      # build and test on every distribution, in parallel (podman)
+    tests/containers/run.sh      # build and test on Arch and Tumbleweed (podman)
+    tests/containers/run.sh artix cachyos endeavouros manjaro
 
 Run the comparison after any change to a backend: `compare-zypper.sh` on Tumbleweed,
 `tests/containers/run.sh arch` for Arch. Unit tests cannot tell whether the simulation still
@@ -57,3 +58,6 @@ Arch:
 - Do not suggest `--ignore linux`: the new module does not fit the old kernel either.
 - The old kernel is gone after the update, there is no second one to boot.
 - Never suggest `pacman -Sy` alone. `checkupdates` keeps a private fresh copy that is read instead.
+- Derivatives name things their own way: CachyOS gives module packages the kernel's version, Manjaro
+  has `linux618-nvidia-open` and releases ending in `-MANJARO`. So the driver version comes from the
+  `nvidia*-utils=` dependency and the release ending from the installed kernel, never from names.
