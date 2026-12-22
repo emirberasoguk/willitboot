@@ -44,6 +44,12 @@ inline bool any(const std::vector<Finding>& findings, Status status) {
     return false;
 }
 
+// Runs the real program on a prepared system.
+inline int willitboot(const fs::path& root, const std::string& options = "") {
+    const std::string command = std::string(TOOL) + " --root '" + root.string() + "' " + options + " > /dev/null 2>&1";
+    return WEXITSTATUS(std::system(command.c_str()));
+}
+
 inline int finish() {
     std::cout << (failures ? "FAILED\n" : "all passed\n");
     return failures != 0;

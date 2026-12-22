@@ -2,7 +2,8 @@
 
 #include "backend.h"
 
-enum class Status { Ok, Warn, Fail };
+// Unknown: something is missing that could hide a Fail, so "nothing blocks" would be a guess.
+enum class Status { Ok, Warn, Unknown, Fail };
 
 struct Finding {
     Status status;

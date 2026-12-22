@@ -68,8 +68,13 @@ std::string loader_from_sysconfig(const fs::path& root) {
 std::optional<uint64_t> largest_entry(const fs::path& dir) {
     uint64_t kernel = 0, initrd = 0;
     std::error_code ec;
-    for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+    fs::recursive_directory_iterator it(dir, ec);
+    for (const fs::recursive_directory_iterator end; !ec && it != end; it.increment(ec)) {
         std::error_code file_error;
+        if (it->path().filename() == "lost+found") {
+            it.disable_recursion_pending();  // never readable, never holds a kernel
+            continue;
+        }
         if (!it->is_regular_file(file_error)) continue;
         const std::string name = it->path().filename();
         const uint64_t size = it->file_size(file_error);
@@ -77,28 +82,31 @@ std::optional<uint64_t> largest_entry(const fs::path& dir) {
         if (name.starts_with("linux") || name.starts_with("vmlinuz")) kernel = std::max(kernel, size);
         if (name.starts_with("initrd") || name.starts_with("initramfs")) initrd = std::max(initrd, size);
     }
-    if (!kernel || !initrd) return {};
+    if (ec || !kernel || !initrd) return {};  // a part of it is not a measurement
     return kernel + initrd;
 }
 
-std::vector<DkmsModule> read_dkms(const fs::path& root) {
-    std::vector<DkmsModule> out;
+void read_dkms(const fs::path& root, System& s) {
     std::error_code ec;
     for (const auto& module : fs::directory_iterator(root / "var/lib/dkms", ec)) {
         if (!module.is_directory()) continue;
         std::error_code ec2;
         for (const auto& version : fs::directory_iterator(module.path(), ec2)) {
             // Next to the versions there are "kernel-..." links to the built ones.
-            if (version.is_symlink() || !version.is_directory() || !fs::exists(version.path() / "source")) continue;
+            if (version.is_symlink() || !version.is_directory()) continue;
+            const fs::path source = version.path() / "source";
+            if (!fs::exists(source)) {
+                if (fs::is_symlink(fs::symlink_status(source))) s.dkms_without_source.push_back(module.path().filename());
+                continue;
+            }
             DkmsModule m{module.path().filename(), version.path().filename(), {}};
             std::error_code ec3;
             for (const auto& kernel : fs::directory_iterator(version.path(), ec3))
                 if (!kernel.is_symlink() && kernel.is_directory() && kernel.path().filename() != "build")
                     m.built_for.insert(kernel.path().filename());
-            out.push_back(m);
+            s.dkms.push_back(m);
         }
     }
-    return out;
 }
 
 }  // namespace
@@ -125,6 +133,7 @@ System read_system(const fs::path& root) {
         const auto it = mounts.find(point);
         if (it == mounts.end() || (on_esp ? it->second.type != "vfat" : std::string(point) != "/boot")) continue;
         s.boot_space = space_of(root, point);
+        if (!s.boot_space) s.unreadable_boot = point;
         s.boot_entry_bytes = largest_entry(root / std::string(point).substr(1));
         break;
     }
@@ -133,13 +142,14 @@ System read_system(const fs::path& root) {
     for (std::string line; std::getline(fstab, line);) {
         std::istringstream fields(line);
         std::string device, point;
-        if (!(fields >> device >> point) || device.starts_with("#")) continue;
+        if (!(fields >> device >> point) || device.starts_with("#") || mounts.empty()) continue;
+        while (point.size() > 1 && point.ends_with('/')) point.pop_back();
         if ((point == "/boot" || point == "/efi" || point == "/boot/efi") && !mounts.contains(point) &&
             !automounts.contains(point))
             s.unmounted_boot.push_back(point);
     }
 
-    s.dkms = read_dkms(root);
+    read_dkms(root, s);
     s.dkms_service_enabled =
         fs::is_symlink(fs::symlink_status(root / "etc/systemd/system/multi-user.target.wants/dkms.service"));
 

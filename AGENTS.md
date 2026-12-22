@@ -32,6 +32,7 @@ agrees with the package manager. The first container run downloads a few hundred
 
 - No writes, no network, no root requirement. Root may only make an answer more exact.
 - Unknown is not ok: if a fact cannot be read, report `!` and say what is missing.
+- `Status::Unknown` is for a gap that could hide a `✗` (exit 1), `Status::Warn` for a known risk (exit 0).
 - A `✗` must be something that really stops or cripples the next boot. False alarms make people ignore it.
 - Every `fix:` is a command or action that works as printed.
 
