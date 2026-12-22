@@ -28,7 +28,8 @@ It changes nothing, needs no root and no network, and takes about half a second.
 
 > **Status:** early. On Tumbleweed it was checked on one real machine (NVIDIA open driver, GRUB
 > with BLS, btrfs) against zypper's own dry run. On Arch it was only checked in a container so far,
-> against pacman, on a real kernel update from the Arch archive.
+> against pacman, on a real kernel update from the Arch archive. CachyOS, EndeavourOS, Manjaro and
+> Artix were checked the same way with their own repositories, on an artificial older system.
 > [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) has the exact rules.
 
 ## Why the package manager does not warn you
@@ -79,6 +80,6 @@ update can wait for it: `willitboot && sudo zypper dup`.
 
 `tests/compare-zypper.sh` compares the simulation with a real `zypper dup --dry-run` on your
 machine, without root. If they differ, that output is the most useful bug report.
-`tests/containers/run.sh` builds and tests on both distributions with podman.
+`tests/containers/run.sh` builds and tests on all of these distributions with podman.
 
 Sibling project: [hotspotd](https://github.com/emirberasoguk/hotspotd).

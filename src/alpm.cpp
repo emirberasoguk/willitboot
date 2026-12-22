@@ -116,15 +116,24 @@ bool owns_kernel_image(alpm_pkg_t* pkg, const std::string& release) {
            alpm_filelist_contains(alpm_pkg_get_files(pkg), ("usr/lib/modules/" + release + "/vmlinuz").c_str());
 }
 
-// The release of a kernel that is not installed yet has to be derived from its version:
-// linux 7.3.9.arch1-1 -> 7.3.9-arch1-1, linux-zen 7.3.9.zen1-1 -> 7.3.9-zen1-1-zen.
-std::string derive_release(const std::string& name, std::string version) {
+// 1:7.3.9.arch1-1 -> 7.3.9-arch1-1
+std::string version_in_release(std::string version) {
+    version.erase(0, version.find(':') + 1);
     for (size_t i = 1; i < version.size(); i++)
         if (version[i - 1] == '.' && std::isalpha(static_cast<unsigned char>(version[i]))) {
             version[i - 1] = '-';
             break;
         }
-    return name == "linux" ? version : version + name.substr(5);
+    return version;
+}
+
+// Distributions add their own ending to the version: "-lts", "-zen", "-cachyos", "-MANJARO".
+// The installed kernel shows which, so the release of the next one can be told in advance.
+std::string next_release(const std::string& installed_version, const std::string& installed_release,
+                         const std::string& new_version) {
+    const std::string base = version_in_release(installed_version);
+    const std::string ending = installed_release.starts_with(base) ? installed_release.substr(base.size()) : "";
+    return version_in_release(new_version) + ending;
 }
 
 std::string version_only(const std::string& version) {
@@ -133,10 +142,30 @@ std::string version_only(const std::string& version) {
     return rest.substr(0, rest.rfind('-'));
 }
 
+// nvidia-utils, or nvidia-470xx-utils for older cards.
+bool is_nvidia_userspace(const std::string& name) { return name.starts_with("nvidia") && name.ends_with("-utils"); }
+
+// The driver version of a module package, from the userspace it asks for. Its own version may be
+// the kernel's instead, as on CachyOS.
+std::string required_driver(alpm_pkg_t* module) {
+    for (alpm_list_t* d = alpm_pkg_get_depends(module); d; d = d->next) {
+        const auto* dep = static_cast<alpm_depend_t*>(d->data);
+        if (is_nvidia_userspace(dep->name) && dep->mod == ALPM_DEP_MOD_EQ && dep->version)
+            return version_only(std::string(dep->version) + "-0");
+    }
+    return "";
+}
+
 struct Analysis {
     std::map<std::string, std::string> kernels;         // package name -> installed release
+    std::map<std::string, std::string> kernel_versions; // package name -> installed version
     std::map<std::string, std::string> module_kernels;  // module package -> kernel package
     std::map<std::string, std::string> module_releases; // module package -> installed release
+
+    std::string release(const std::string& kernel, const std::string& version) const {
+        const std::string &known = kernels.at(kernel), &installed = kernel_versions.at(kernel);
+        return version == installed ? known : next_release(installed, known, version);
+    }
 };
 
 Analysis analyse_installed(alpm_handle_t* handle) {
@@ -147,9 +176,10 @@ Analysis analyse_installed(alpm_handle_t* handle) {
         auto* pkg = static_cast<alpm_pkg_t*>(i->data);
         const std::string release = kernel_directory(pkg), name = alpm_pkg_get_name(pkg);
         if (release.empty()) continue;
-        if (owns_kernel_image(pkg, release))
+        if (owns_kernel_image(pkg, release)) {
             a.kernels[name] = release;
-        else if (!name.ends_with("-headers"))
+            a.kernel_versions[name] = alpm_pkg_get_version(pkg);
+        } else if (!name.ends_with("-headers"))
             with_modules[name] = pkg;
     }
     for (const auto& [name, pkg] : with_modules) {
@@ -177,7 +207,7 @@ std::string release_by_build_date(alpm_handle_t* handle, alpm_pkg_t* module, con
         alpm_pkg_t* offered = alpm_db_get_pkg(static_cast<alpm_db_t*>(db->data), kernel.c_str());
         if (!offered) continue;
         if (std::string(alpm_pkg_get_version(offered)) == alpm_pkg_get_version(installed)) break;
-        if (built >= alpm_pkg_get_builddate(offered)) return derive_release(kernel, alpm_pkg_get_version(offered));
+        if (built >= alpm_pkg_get_builddate(offered)) return a.release(kernel, alpm_pkg_get_version(offered));
         break;  // the first repository that has the kernel is the one pacman uses
     }
     return built >= alpm_pkg_get_builddate(installed) ? a.kernels.at(kernel) : "";
@@ -188,16 +218,18 @@ Package to_package(alpm_handle_t* handle, alpm_pkg_t* pkg, const Analysis& a, bo
     Package p{alpm_pkg_get_name(pkg), alpm_pkg_get_version(pkg), arch ? arch : ""};
     if (const auto k = a.kernels.find(p.name); k != a.kernels.end()) {
         p.kernel_flavor = p.name;
-        p.kernel_release = installed ? k->second : derive_release(p.name, p.evr);
+        p.kernel_release = installed ? k->second : a.release(p.name, p.evr);
     }
     if (p.name.ends_with("-headers"))
         if (const std::string kernel = p.name.substr(0, p.name.size() - 8); a.kernels.contains(kernel))
-            p.headers_release = derive_release(kernel, p.evr);
+            p.headers_release = a.release(kernel, p.evr);
     if (const auto m = a.module_kernels.find(p.name); m != a.module_kernels.end()) {
         p.module_flavor = m->second;
         p.module_release = installed ? a.module_releases.at(p.name) : release_by_build_date(handle, pkg, m->second, a);
     }
-    if (p.name.starts_with("nvidia") && (!p.module_flavor.empty() || p.name == "nvidia-utils"))
+    if (!p.module_flavor.empty())
+        p.nvidia_driver = required_driver(pkg);
+    else if (is_nvidia_userspace(p.name))
         p.nvidia_driver = version_only(p.evr);
     return p;
 }

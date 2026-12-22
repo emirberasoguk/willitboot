@@ -41,6 +41,6 @@ never installs, locks, refreshes or deletes anything.
 ## Out of scope for now
 
 - Running or wrapping the update.
-- Other rolling distributions. Arch derivatives with their own repositories are untested.
+- Rolling distributions that use neither zypper nor pacman.
 - NVIDIA cards that a new driver no longer supports.
 - Proprietary NVIDIA modules compiled at install time: detected and reported as `!`, not judged.
