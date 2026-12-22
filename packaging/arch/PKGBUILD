@@ -1,0 +1,30 @@
+# Maintainer: emirberasoguk <https://github.com/emirberasoguk>
+pkgname=willitboot
+pkgver=0.2.0
+pkgrel=1
+pkgdesc="Says what a system update would do to the next boot"
+arch=(x86_64)
+url="https://github.com/emirberasoguk/willitboot"
+license=(MIT)
+# libalpm.so gets its version from the build, so a pacman with another libalpm asks for a rebuild
+# instead of leaving a program that does not start.
+depends=(gcc-libs glibc libalpm.so pacman)
+makedepends=(cmake ninja)
+optdepends=("pacman-contrib: checkupdates, for fresh package databases without pacman -Sy")
+options=(!debug)
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=(SKIP)
+
+build() {
+  cmake -B build -S "$pkgname-$pkgver" -G Ninja -DCMAKE_BUILD_TYPE=None -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build build
+}
+
+check() {
+  ctest --test-dir build --output-on-failure
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+  install -Dm644 "$pkgname-$pkgver/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

@@ -54,6 +54,19 @@ left installed afterwards:
 - no room on `/` or on the boot partition
 - a boot loader that would lose its tools, or a boot partition that is not mounted
 
+## Install
+
+The [releases](https://github.com/emirberasoguk/willitboot/releases) have an RPM for Tumbleweed and
+a package for Arch and its derivatives, both x86_64. They are not signed.
+
+```console
+$ sudo zypper install --allow-unsigned-rpm ./willitboot-*.x86_64.rpm     # Tumbleweed
+$ sudo pacman -U ./willitboot-*-x86_64.pkg.tar.zst                       # Arch
+```
+
+If pacman says that `libalpm.so` is missing, your pacman is older or newer than the package. Build
+from source then.
+
 ## Build
 
 ```console

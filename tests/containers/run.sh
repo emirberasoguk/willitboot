@@ -32,7 +32,7 @@ one() {
         cmake -B build -G Ninja '-DCMAKE_CXX_FLAGS=-Werror -fsanitize=address,undefined'
         cmake --build build
         ctest --test-dir build --output-on-failure
-        shellcheck -S info tests/*.sh tests/containers/*.sh
+        shellcheck -S info tests/*.sh tests/containers/*.sh packaging/arch/*.sh
         [ -z '$update' ] || tests/arch-update.sh build/willitboot $update"
 }
 

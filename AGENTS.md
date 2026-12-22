@@ -28,6 +28,9 @@ agrees with the package manager. The first container run downloads a few hundred
 - `src/checks.cpp`: pure functions from facts to findings. No I/O and no distribution names here.
 - `src/main.cpp`: arguments and printing.
 
+- `packaging/arch`: PKGBUILD and the script that builds it in a clean container. The version is in
+  `CMakeLists.txt` and in `PKGBUILD`, change both.
+
 ## Rules
 
 - No writes, no network, no root requirement. Root may only make an answer more exact.

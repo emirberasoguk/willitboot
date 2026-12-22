@@ -1,4 +1,5 @@
-# Push a tag like v0.1.0 to publish an RPM and a tarball. The tag must match the CMake version.
+# Push a tag like v0.1.0 to publish an RPM and a tarball for Tumbleweed and a package for Arch.
+# The tag must match the version in CMakeLists.txt and in packaging/arch/PKGBUILD.
 name: release
 
 on:
@@ -36,24 +37,46 @@ jobs:
           "$(sed -n 's/^project(\([^ ]*\).*/\1/p' CMakeLists.txt)" --version
       - run: |
           mkdir dist && mv build/*.rpm build/*.tar.gz dist
-          cd dist && sha256sum -- * > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: dist
+          name: dist-tumbleweed
+          path: dist
+
+  package-arch:
+    needs: test
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: install build tools
+        run: |
+          for try in 1 2 3; do
+            pacman -Syu --noconfirm --needed base-devel git cmake ninja && exit 0
+            sleep 20
+          done
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: tag matches the version
+        run: grep -q "VERSION ${GITHUB_REF_NAME#v} " CMakeLists.txt
+      - run: packaging/arch/build.sh dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dist-arch
           path: dist
 
   publish:
-    needs: package
+    needs: [package, package-arch]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: dist
+          pattern: dist-*
+          merge-multiple: true
           path: dist
+      - run: cd dist && sha256sum -- * > SHA256SUMS
       - run: >-
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
-          --notes "The RPM is not signed. SHA256SUMS detects a broken download, it does not prove the origin."
+          --notes "The packages are not signed. SHA256SUMS detects a broken download, it does not prove the origin."
         env:
           GH_TOKEN: ${{ github.token }}

@@ -36,7 +36,7 @@ jobs:
       - run: cmake -B build -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} "-DCMAKE_CXX_FLAGS=${{ matrix.flags }}"
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure
-      - run: shellcheck -S info tests/*.sh tests/containers/*.sh
+      - run: shellcheck -S info tests/*.sh tests/containers/*.sh packaging/arch/*.sh
 
   # Needs a prepared old system to update, so it uses the same container as on a developer's machine.
   arch:
