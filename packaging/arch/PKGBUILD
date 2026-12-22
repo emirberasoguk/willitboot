@@ -1,6 +1,6 @@
 # Maintainer: emirberasoguk <https://github.com/emirberasoguk>
 pkgname=willitboot
-pkgver=0.2.0
+pkgver=0.2.1
 pkgrel=1
 pkgdesc="Says what a system update would do to the next boot"
 arch=(x86_64)
