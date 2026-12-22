@@ -1,11 +1,10 @@
 #include "system.h"
 
-#include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/utsname.h>
 
 #include <algorithm>
-#include <ctime>
+#include <cctype>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -18,14 +17,18 @@ struct Mount {
     std::string type, options;
 };
 
-std::map<std::string, Mount> read_mounts(const fs::path& root) {
+std::map<std::string, Mount> read_mounts(const fs::path& root, std::set<std::string>& automounts) {
     std::map<std::string, Mount> mounts;
     std::ifstream in(root / "proc/self/mounts");
     for (std::string line; std::getline(in, line);) {
         std::istringstream fields(line);
         std::string device, point;
         Mount m;
-        if (fields >> device >> point >> m.type >> m.options && m.type != "autofs") mounts[point] = m;
+        if (!(fields >> device >> point >> m.type >> m.options)) continue;
+        if (m.type == "autofs")
+            automounts.insert(point);
+        else
+            mounts[point] = m;
     }
     return mounts;
 }
@@ -36,7 +39,21 @@ std::optional<Space> space_of(const fs::path& root, const std::string& point) {
     return Space{point, uint64_t(v.f_bavail) * v.f_frsize, uint64_t(v.f_blocks - v.f_bfree) * v.f_frsize};
 }
 
-std::string read_loader_type(const fs::path& root) {
+// The boot loader says who it is in an EFI variable that everyone may read (UTF-16 after a
+// 4 byte header): "systemd-boot 259", "GRUB 2:2.14-1".
+std::string loader_from_efi(const fs::path& root) {
+    std::ifstream in(root / "sys/firmware/efi/efivars/LoaderInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f",
+                     std::ios::binary);
+    std::string raw((std::istreambuf_iterator<char>(in)), {}), text;
+    for (size_t i = 4; i < raw.size(); i += 2)
+        if (raw[i]) text += char(std::tolower(static_cast<unsigned char>(raw[i])));
+    if (text.starts_with("systemd-boot")) return "systemd-boot";
+    if (text.starts_with("grub")) return "grub";
+    return "";
+}
+
+// openSUSE's setting.
+std::string loader_from_sysconfig(const fs::path& root) {
     std::ifstream in(root / "etc/sysconfig/bootloader");
     std::string type;
     for (std::string line; std::getline(in, line);)
@@ -45,12 +62,6 @@ std::string read_loader_type(const fs::path& root) {
             std::erase_if(type, [](char c) { return c == '"' || c == '\'' || c == ' '; });
         }
     return type;
-}
-
-std::optional<time_t> mtime(const fs::path& file) {
-    struct stat st{};
-    if (stat(file.c_str(), &st) != 0) return {};
-    return st.st_mtime;
 }
 
 // Largest kernel plus largest initrd below the boot partition. The ESP needs root to list.
@@ -64,7 +75,7 @@ std::optional<uint64_t> largest_entry(const fs::path& dir) {
         const uint64_t size = it->file_size(file_error);
         if (file_error) continue;
         if (name.starts_with("linux") || name.starts_with("vmlinuz")) kernel = std::max(kernel, size);
-        if (name.starts_with("initrd")) initrd = std::max(initrd, size);
+        if (name.starts_with("initrd") || name.starts_with("initramfs")) initrd = std::max(initrd, size);
     }
     if (!kernel || !initrd) return {};
     return kernel + initrd;
@@ -97,7 +108,8 @@ System read_system(const fs::path& root) {
     utsname host{};
     if (uname(&host) == 0) s.running_kernel = host.release;
 
-    const auto mounts = read_mounts(root);
+    std::set<std::string> automounts;
+    const auto mounts = read_mounts(root, automounts);
     if (const auto it = mounts.find("/"); it != mounts.end()) {
         s.root_fstype = it->second.type;
         s.root_read_only = ("," + it->second.options + ",").find(",ro,") != std::string::npos;
@@ -105,30 +117,31 @@ System read_system(const fs::path& root) {
     s.root_space = space_of(root, "/");
     s.snapper_root_config = fs::exists(root / "etc/snapper/configs/root");
 
-    s.loader_type = read_loader_type(root);
-    const bool bls = s.loader_type == "grub2-bls" || s.loader_type == "systemd-boot";
-    for (const char* point : {"/boot/efi", "/efi", "/boot"}) {
+    s.loader = loader_from_sysconfig(root);
+    if (s.loader.empty()) s.loader = loader_from_efi(root);
+    // Kernels are on the EFI partition with boot loader entries, else on /boot if that is separate.
+    const bool on_esp = s.loader == "grub2-bls" || s.loader == "systemd-boot";
+    for (const char* point : {"/boot", "/efi", "/boot/efi"}) {
         const auto it = mounts.find(point);
-        if (it == mounts.end() || (it->second.type == "vfat") != bls) continue;
+        if (it == mounts.end() || (on_esp ? it->second.type != "vfat" : std::string(point) != "/boot")) continue;
         s.boot_space = space_of(root, point);
         s.boot_entry_bytes = largest_entry(root / std::string(point).substr(1));
         break;
+    }
+
+    std::ifstream fstab(root / "etc/fstab");
+    for (std::string line; std::getline(fstab, line);) {
+        std::istringstream fields(line);
+        std::string device, point;
+        if (!(fields >> device >> point) || device.starts_with("#")) continue;
+        if ((point == "/boot" || point == "/efi" || point == "/boot/efi") && !mounts.contains(point) &&
+            !automounts.contains(point))
+            s.unmounted_boot.push_back(point);
     }
 
     s.dkms = read_dkms(root);
     s.dkms_service_enabled =
         fs::is_symlink(fs::symlink_status(root / "etc/systemd/system/multi-user.target.wants/dkms.service"));
 
-    // zypp touches repomd.xml whenever it checks a repository, even if nothing changed.
-    std::error_code ec;
-    std::optional<time_t> checked;
-    for (const auto& repo : fs::directory_iterator(root / "var/cache/zypp/raw", ec))
-        if (const auto t = mtime(repo.path() / "repodata/repomd.xml")) checked = std::max(checked.value_or(0), *t);
-    if (checked) s.metadata_age_days = std::difftime(std::time(nullptr), *checked) / 86400;
-
-    const auto cached = mtime(root / "var/cache/zypp/solv/@System/solv");
-    for (const char* db : {"Packages.db", "rpmdb.sqlite"})
-        if (const auto t = mtime(root / "usr/lib/sysimage/rpm" / db); t && cached && *t > *cached + 60)
-            s.rpmdb_newer_than_cache = true;
     return s;
 }

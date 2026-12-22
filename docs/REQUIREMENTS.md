@@ -5,24 +5,25 @@ where a requirement lives.
 
 ## Purpose
 
-Say, before `zypper dup` runs, what would break the **next boot**. Report only: willitboot
+Say, before `zypper dup` or `pacman -Syu` runs, what would break the **next boot**. Report only: willitboot
 never installs, locks, refreshes or deletes anything.
 
 ## Functional
 
 | id | requirement | result when violated |
 |----|-------------|----------------------|
-| R1 | Simulate `zypper dup` with libsolv from zypp's own cache, without root and without network | error, exit 1 |
-| R2 | Tell when the simulation is based on incomplete or old data: an enabled repo with no cache, metadata older than 3 days, or an RPM database newer than its cache | `!` |
-| R3 | Report dependency problems zypper would stop and ask about | `!` |
-| R4 | Every prebuilt kernel module package (KMP) must work with the newest kernel left after the update: built for it, or all its `ksym()` requirements provided by it | `✗` |
+| R1 | Simulate the update with the package manager's own library (libsolv, libalpm) from its own cache, without root and without network | error, exit 1 |
+| R2 | Tell when the simulation is based on incomplete or old data: an enabled repo with no cache, metadata older than 3 days, or an installed-package cache older than the real database | `!` |
+| R3 | Report dependency problems the package manager would stop at | `!` |
+| R4 | Every prebuilt kernel module package must work with the newest kernel left after the update. openSUSE: built for it, or all its `ksym()` requirements provided by it. Arch: installed files name the same release; for a package that is not installed yet, build dates decide which kernel it belongs to | `✗` |
 | R5 | The NVIDIA kernel module and the NVIDIA userspace must be the same driver version after the update | `✗` |
-| R6 | DKMS modules need `kernel-<flavor>-devel` for the newest kernel, and `dkms.service` enabled to build them at boot | `!`, `✗` for an NVIDIA module |
+| R6 | DKMS modules need the headers of the newest kernel, and where they are built at boot (openSUSE) `dkms.service` must be enabled | `!`, `✗` for an NVIDIA module |
 | R7 | The update must not remove a package the boot depends on (last kernel, dracut, systemd, bootloader tools, an NVIDIA KMP) | `✗` |
-| R8 | A rollback point must exist: `/` on btrfs, snapper configured for it, and the zypp plugin installed. `/` must not be a read-only snapshot | `!`, read-only `✗` |
+| R8 | A rollback point must exist: `/` on btrfs, snapper or timeshift set up, and a package that snapshots before updates. `/` must not be a read-only snapshot | `!`, read-only `✗` |
 | R9 | `/` must have room for the download plus the growth in installed size | `✗` |
-| R10 | The boot partition must have room for one more kernel and initrd when the update adds a kernel. Without root this is an estimate and says so | `!`, measured `✗` |
-| R11 | The configured `LOADER_TYPE` must have its tools installed after the update; an update touching the bootloader is mentioned | `✗`, unknown loader `!` |
+| R10 | The boot partition must have room for one more kernel and initrd when the update brings a kernel. Without root this is an estimate and says so. Where the new kernel overwrites the old one it is a risk, not a certainty | `!`, measured and certain `✗` |
+| R11 | The boot loader in use must have its tools installed after the update. On Arch an update of `grub` does not update the copy that boots, so it asks for `grub-install` | `✗`, `!`, unknown loader `!` |
+| R12 | A boot partition listed in `/etc/fstab` must be mounted, or the new kernel lands in the wrong place | `✗` |
 
 ## Output and exit status
 
@@ -33,12 +34,13 @@ never installs, locks, refreshes or deletes anything.
 
 ## Non-functional
 
-- C++20, libsolv, no other runtime dependency.
+- C++20 and the package manager's library, no other runtime dependency. One backend per build.
 - Under 2 seconds with a full Tumbleweed repository set.
 - Decision logic (`checks.cpp`) does no I/O, so every check is testable without the hardware.
 
-## Out of scope for 0.1
+## Out of scope for now
 
 - Running or wrapping the update.
-- Arch and other rolling distributions (next, after Tumbleweed is proven).
+- Other rolling distributions. Arch derivatives with their own repositories are untested.
+- NVIDIA cards that a new driver no longer supports.
 - Proprietary NVIDIA modules compiled at install time: detected and reported as `!`, not judged.

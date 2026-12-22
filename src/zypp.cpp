@@ -1,10 +1,13 @@
-#include "update.h"
+#include "backend.h"
+#include "zypp.h"
 
 #include <fnmatch.h>
+#include <sys/stat.h>
 #include <sys/utsname.h>
 
 #include <algorithm>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <map>
 #include <memory>
@@ -154,13 +157,75 @@ std::set<std::string> ksyms(Pool* pool, Id p, Id key) {
     return out;
 }
 
+// 7.3.9-1.1 -> 7.3.9-1: the last part of the release is the rebuild count, not in uname -r.
+std::string without_rebuild(const std::string& evr) {
+    const auto dash = evr.find('-'), dot = evr.rfind('.');
+    return dash != evr.npos && dot != evr.npos && dot > dash ? evr.substr(0, dot) : evr;
+}
+
+std::string version_only(const std::string& evr) { return evr.substr(0, evr.rfind('-')); }
+
+// Kernel modules are "<name>-kmp-<flavor>", version "<driver>_k<kernel version>_<release>":
+// 580.196.11_k7.3.9_1-1.5 is driver 580.196.11 for kernel 7.3.9-1.
+void describe_module(Package& p) {
+    const auto at = p.name.rfind("-kmp-");
+    if (at == p.name.npos || p.name.ends_with("-kmp-meta")) return;
+    const bool nvidia = p.name.find("nvidia") != p.name.npos;
+    p.module_flavor = p.name.substr(at + 5);
+    // The non-signed NVIDIA packages compile their module on this machine, so the kernel in
+    // their version says nothing about whether it will work.
+    p.compiled_at_install = nvidia && p.name.find("-signed-") == p.name.npos;
+    const std::string version = version_only(p.evr);
+    const auto k = version.find("_k");
+    if (nvidia) p.nvidia_driver = version.substr(0, k);
+    if (k == version.npos) return;
+    std::string kernel = version.substr(k + 2);
+    std::replace(kernel.begin(), kernel.end(), '_', '-');
+    p.module_release = kernel + "-" + p.module_flavor;
+}
+
+void describe(Package& p) {
+    describe_module(p);
+    if (p.name.starts_with("kernel-") && !p.ksym_provides.empty()) {
+        const std::string& symbol = *p.ksym_provides.begin();  // ksym(default:name) = hash
+        p.kernel_flavor = symbol.substr(5, symbol.find(':') - 5);
+        p.kernel_release = without_rebuild(p.evr) + "-" + p.kernel_flavor;
+    }
+    if (p.name.starts_with("kernel-") && p.name.ends_with("-devel") && p.name.size() > 13)
+        p.headers_release = without_rebuild(p.evr) + "-" + p.name.substr(7, p.name.size() - 13);
+    for (const char* part : {"nvidia-gl-G", "nvidia-compute-G", "nvidia-common-G", "nvidia-video-G",
+                             "nvidia-compute-utils-G", "libnvidia-gpucomp-G"})
+        if (p.name.starts_with(part)) p.nvidia_driver = version_only(p.evr);
+}
+
+std::optional<time_t> mtime(const fs::path& file) {
+    struct stat st{};
+    if (stat(file.c_str(), &st) != 0) return {};
+    return st.st_mtime;
+}
+
+void read_cache_age(const fs::path& root, Update& u) {
+    // zypp touches repomd.xml whenever it checks a repository, even if nothing changed.
+    std::error_code ec;
+    std::optional<time_t> checked;
+    for (const auto& repo : fs::directory_iterator(root / "var/cache/zypp/raw", ec))
+        if (const auto t = mtime(repo.path() / "repodata/repomd.xml")) checked = std::max(checked.value_or(0), *t);
+    if (checked) u.metadata_age_days = std::difftime(std::time(nullptr), *checked) / 86400;
+
+    const auto cached = mtime(root / "var/cache/zypp/solv/@System/solv");
+    for (const char* db : {"Packages.db", "rpmdb.sqlite"})
+        if (const auto t = mtime(root / "usr/lib/sysimage/rpm" / db); t && cached && *t > *cached + 60)
+            u.installed_cache_outdated = true;
+}
+
 Package to_package(Pool* pool, Id p) {
     const Solvable* s = pool->solvables + p;
-    Package out{pool_id2str(pool, s->name), pool_id2str(pool, s->evr), pool_id2str(pool, s->arch), {}, {}};
+    Package out{pool_id2str(pool, s->name), pool_id2str(pool, s->evr), pool_id2str(pool, s->arch)};
     if (out.name.starts_with("kernel-") || out.name.find("-kmp-") != out.name.npos) {
         out.ksym_provides = ksyms(pool, p, SOLVABLE_PROVIDES);
         out.ksym_requires = ksyms(pool, p, SOLVABLE_REQUIRES);
     }
+    describe(out);
     return out;
 }
 
@@ -205,6 +270,32 @@ void collect(Pool* pool, Solver* solver, Update& u) {
 }
 
 }  // namespace
+
+const Platform& platform() {
+    static const Platform p{
+        .update_command = "zypper dup",
+        .refresh = "sudo zypper refresh",
+        .reload = "sudo zypper list-updates",
+        .hold = "sudo zypper addlock %",
+        .install = "sudo zypper install ",
+        .free_space = "sudo zypper clean, then delete old snapshots: sudo snapper list",
+        .problem_advice = "never pick 'break ... by ignoring some of its dependencies'",
+        .snapshot_packages = {"snapper-zypp-plugin"},
+        .keeps_old_kernel = true,
+        .remove_old_kernels = "sudo zypper purge-kernels",
+        .dkms_builds_at_boot = true,
+    };
+    return p;
+}
+
+int compare_versions(const std::string& a, const std::string& b) {
+    static Pool* pool = [] {
+        Pool* p = pool_create();
+        pool_setdisttype(p, DISTTYPE_RPM);
+        return p;
+    }();
+    return pool_evrcmp_str(pool, a.c_str(), b.c_str(), EVRCMP_COMPARE);
+}
 
 Update solve(Pool* pool, const fs::path& root) {
     Update u;
@@ -265,5 +356,6 @@ Update simulate_update(const fs::path& root) {
 
     Update u = solve(pool.get(), root);
     u.repos_without_cache = std::move(without_cache);
+    read_cache_age(root, u);
     return u;
 }
