@@ -4,7 +4,7 @@ Will this machine still boot properly after the update? Find out **before** you 
 
 willitboot simulates the system update and checks what would be left installed: kernel modules
 that do not fit the new kernel, missing boot packages, a full boot partition, no way to roll back.
-It is meant for rolling-release distributions. openSUSE Tumbleweed works today, Arch is next.
+It is meant for rolling-release distributions: openSUSE Tumbleweed and Arch Linux.
 
 [![test](https://github.com/emirberasoguk/willitboot/actions/workflows/test.yml/badge.svg)](https://github.com/emirberasoguk/willitboot/actions/workflows/test.yml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -26,44 +26,48 @@ nothing blocks the update
 
 It changes nothing, needs no root and no network, and takes about half a second.
 
-> **Status:** 0.1.0, openSUSE Tumbleweed only so far. Checked on one machine (NVIDIA open driver,
-> GRUB with BLS, btrfs), where the simulated update was identical to zypper's own: 150 of 150
-> changes. The failure cases are covered by tests that run the real solver on small made-up
-> repositories.
+> **Status:** early. On Tumbleweed it was checked on one real machine (NVIDIA open driver, GRUB
+> with BLS, btrfs) against zypper's own dry run. On Arch it was only checked in a container so far,
+> against pacman, on a real kernel update from the Arch archive.
+> [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) has the exact rules.
 
 ## Why the package manager does not warn you
 
-An NVIDIA kernel module package does not depend on a kernel version. It only requires the
-kernel symbols it was built against. Tumbleweed keeps the previous kernel installed, and that
-kernel still provides those symbols. So when a new kernel reaches the repository before the
-matching module does, every dependency is satisfied, zypper reports no problem, and the next
-boot starts the new kernel without a GPU driver.
+A prebuilt NVIDIA module is made for one kernel, but its package does not insist on it:
 
-willitboot runs the same solver on the same cached metadata, then looks at what is left
-installed afterwards:
+- **Tumbleweed:** the package only requires the kernel symbols it was built against. The previous
+  kernel stays installed and still provides them.
+- **Arch:** `nvidia-open` depends on `linux`, without a version.
 
-- kernel modules (KMP) that do not fit the newest kernel
+So when a new kernel arrives without the matching module, every dependency is satisfied, the
+package manager reports no problem, and the next boot starts without a GPU driver.
+
+willitboot runs the package manager's own solver on its cached metadata, then looks at what is
+left installed afterwards:
+
+- kernel modules that do not fit the newest kernel
 - NVIDIA userspace and kernel module at different versions
 - DKMS modules without headers for the new kernel
 - removal of packages the boot depends on
 - no snapshot to roll back to
 - no room on `/` or on the boot partition
-- a bootloader that would lose its tools
-
-The exact rules are in [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md).
+- a boot loader that would lose its tools, or a boot partition that is not mounted
 
 ## Build
 
 ```console
-$ sudo zypper install gcc-c++ cmake ninja libsolv-devel
+$ sudo zypper install gcc-c++ cmake ninja libsolv-devel     # Tumbleweed
+$ sudo pacman -S --needed base-devel cmake ninja            # Arch
 $ cmake -B build -G Ninja && cmake --build build
 $ ./build/willitboot
 ```
 
-The metadata should be fresh, so run `sudo zypper refresh` first.
+Make the metadata fresh first: `sudo zypper refresh` on Tumbleweed, `checkupdates` (from
+pacman-contrib) on Arch. willitboot reads the private copy that `checkupdates` keeps, so there is
+no need for a risky `pacman -Sy`.
 
-Exit status: `0` nothing blocks, `1` could not check, `2` do not update yet. That makes this
-safe: `willitboot && sudo zypper dup`.
+Exit status: `0` nothing blocks, `1` could not check, `2` do not update yet. So the
+update can wait for it: `willitboot && sudo zypper dup`.
 
 ## Limits
 
@@ -71,7 +75,10 @@ safe: `willitboot && sudo zypper dup`.
 - NVIDIA packages that compile their module during installation are reported, not judged.
 - Package locks limited to a version or repository are reported and ignored.
 
+- On Arch, whether a module fits a kernel that is not installed yet is decided by build dates.
+
 `tests/compare-zypper.sh` compares the simulation with a real `zypper dup --dry-run` on your
 machine, without root. If they differ, that output is the most useful bug report.
+`tests/containers/run.sh` builds and tests on both distributions with podman.
 
 Sibling project: [hotspotd](https://github.com/emirberasoguk/hotspotd).

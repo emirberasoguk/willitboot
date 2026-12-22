@@ -7,16 +7,16 @@
 
 #include "checks.h"
 #include "system.h"
-#include "update.h"
 
 namespace {
 
 constexpr int kOk = 0, kError = 1, kBlocked = 2;
 
 constexpr const char* kHelp =
-    "usage: willitboot [--list] [--version] [--help]\n\n"
-    "Says what a system update (zypper dup) would do to the next boot. Changes nothing, needs no root.\n\n"
-    "  --list     print the simulated package changes and exit\n\n"
+    "usage: willitboot [--list] [--root DIR] [--version] [--help]\n\n"
+    "Says what a system update (zypper dup, pacman -Syu) would do to the next boot. Changes nothing, needs no root.\n\n"
+    "  --list      print the simulated package changes and exit\n"
+    "  --root DIR  check the system installed in DIR\n\n"
     "exit status: 0 nothing blocks, 1 could not check, 2 do not update yet\n";
 
 void print_list(const Update& u) {
@@ -35,7 +35,7 @@ int print_report(const Update& u, const System& s) {
 
     std::cout << "willitboot  (" << u.changes.size() << " package changes, running " << s.running_kernel << ")\n";
     bool blocked = false;
-    for (const auto& f : run_checks(u, s)) {
+    for (const auto& f : run_checks(u, s, platform())) {
         const int level = int(f.status);
         blocked |= f.status == Status::Fail;
         std::cout << "  " << paint(colors[level]) << marks[level] << reset << ' ' << f.title << '\n';
@@ -52,10 +52,13 @@ int print_report(const Update& u, const System& s) {
 
 int main(int argc, char** argv) {
     bool list = false;
+    std::filesystem::path root = "/";
     for (int i = 1; i < argc; i++) {
         const std::string arg = argv[i];
         if (arg == "--list") {
             list = true;
+        } else if (arg == "--root" && i + 1 < argc) {
+            root = argv[++i];
         } else if (arg == "--version") {
             std::cout << "willitboot " VERSION "\n";
             return kOk;
@@ -68,8 +71,8 @@ int main(int argc, char** argv) {
         }
     }
     try {
-        const Update update = simulate_update();
-        if (!list) return print_report(update, read_system());
+        const Update update = simulate_update(root);
+        if (!list) return print_report(update, read_system(root));
         print_list(update);
         return kOk;
     } catch (const std::exception& e) {
