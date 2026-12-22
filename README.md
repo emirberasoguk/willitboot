@@ -16,10 +16,10 @@ willitboot  (150 package changes, running 7.3.8-1-default)
   ✓ NVIDIA module and userspace are both 580.196.11
   ✓ DKMS can build for 7.3.9-1-default
       openrazer-driver: built by dkms.service on the first boot of that kernel.
-  ✓ zypper takes a snapshot before the update
+  ✓ The update takes a snapshot first
   ✓ Enough space on /
       326 MiB needed, 69.0 GiB free
-  ✓ Bootloader grub2-bls keeps its tools
+  ✓ Boot loader grub2-bls keeps its tools
 
 nothing blocks the update
 ```
@@ -67,15 +67,22 @@ Make the metadata fresh first: `sudo zypper refresh` on Tumbleweed, `checkupdate
 pacman-contrib) on Arch. willitboot reads the private copy that `checkupdates` keeps, so there is
 no need for a risky `pacman -Sy`.
 
-Exit status: `0` nothing blocks, `1` could not check, `2` do not update yet. So the
-update can wait for it: `willitboot && sudo zypper dup`.
+Exit status: `0` nothing blocks, `1` could not check all of it, `2` do not update yet. So the
+update can wait for it. Keep zypper from refreshing in between, or it installs something else than
+what was checked:
+
+```console
+$ sudo zypper refresh && willitboot && sudo zypper --no-refresh dup
+```
+
+On Arch run it as your own user: with `sudo` it does not see the copy that `checkupdates` made.
 
 ## Limits
 
 - Free space on the EFI partition is an estimate unless you run it as root.
 - NVIDIA packages that compile their module during installation are reported, not judged.
-- Package locks limited to a version or repository are reported and ignored.
-
+- Package locks limited to a version or repository are not understood: exit status 1.
+- When the package manager would stop with a question, the answer is yours, so that is exit status 1 too.
 - On Arch, whether a module fits a kernel that is not installed yet is decided by build dates.
 
 `tests/compare-zypper.sh` compares the simulation with a real `zypper dup --dry-run` on your

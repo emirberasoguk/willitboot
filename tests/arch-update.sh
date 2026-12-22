@@ -65,6 +65,7 @@ held() {
         echo "pacman refuses"
         report
         expect "dependency problem"
+        [ "$status" = 1 ] || die "expected exit status 1, got $status"
     fi
 }
 sed -i '/^\[options\]/a IgnorePkg =' "$conf"

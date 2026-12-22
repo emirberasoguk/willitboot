@@ -32,9 +32,12 @@ const Package* newest(const std::vector<Package>& packages, const std::string& n
     return best;
 }
 
-bool has_prefix(const std::vector<Package>& packages, const std::string& prefix) {
-    return std::any_of(packages.begin(), packages.end(),
-                       [&](const Package& p) { return p.name.starts_with(prefix); });
+bool is_nvidia_module(const Package& p) { return !p.module_flavor.empty() && p.name.find("nvidia") != p.name.npos; }
+
+// The part of GRUB package names that stands for the processor.
+std::string grub_efi(const std::vector<Package>& packages) {
+    const bool arm = std::any_of(packages.begin(), packages.end(), [](const Package& p) { return p.arch == "aarch64"; });
+    return arm ? "grub2-arm64-efi" : "grub2-x86_64-efi";
 }
 
 std::string hold(const Platform& platform, const std::vector<std::string>& names) {
@@ -53,8 +56,11 @@ bool module_fits(const Package& module, const Package& kernel, const std::set<st
 
 void check_simulation(const Update& u, const Platform& pf, Findings& out) {  // R2, R3
     if (!u.repos_without_cache.empty())
-        out.push_back({Status::Warn, "Repositories without cached metadata: " + join(u.repos_without_cache),
+        out.push_back({Status::Unknown, "Repositories without cached metadata: " + join(u.repos_without_cache),
                        "The simulation does not see their packages, so the real update may differ.", pf.refresh});
+    if (!u.unreadable.empty())
+        out.push_back({Status::Unknown, "Cannot read " + join(u.unreadable), "The simulation ran without it.",
+                       "run willitboot as root"});
     if (u.installed_cache_outdated)
         out.push_back({Status::Warn, "Installed packages changed after they were cached",
                        "The simulation starts from an old package list.", pf.reload});
@@ -62,13 +68,14 @@ void check_simulation(const Update& u, const Platform& pf, Findings& out) {  // 
         out.push_back({Status::Warn, "Cannot tell how old the repository metadata is", "", pf.refresh});
     else if (*u.metadata_age_days > 3)
         out.push_back({Status::Warn,
-                       "Repository metadata is " + std::to_string(int(*u.metadata_age_days)) + " days old",
+                       "Repository metadata is " + std::to_string(int(*u.metadata_age_days)) + " days old" +
+                           (u.oldest_repo.empty() ? "" : ": " + u.oldest_repo),
                        "The real update may install something newer than what was checked here.", pf.refresh});
     if (!u.unsupported_locks.empty())
-        out.push_back({Status::Warn, "Package locks not understood: " + join(u.unsupported_locks),
+        out.push_back({Status::Unknown, "Package locks not understood: " + join(u.unsupported_locks),
                        "They were ignored in the simulation."});
     if (!u.problems.empty())
-        out.push_back({Status::Warn, pf.update_command + " will stop at " + std::to_string(u.problems.size()) +
+        out.push_back({Status::Unknown, pf.update_command + " will stop at " + std::to_string(u.problems.size()) +
                                          " dependency problem(s)",
                        join(u.problems, "\n"), pf.problem_advice});
 }
@@ -100,7 +107,8 @@ void check_modules(const Update& u, const Platform& pf, const Kernels& kernels, 
             return p.name == name && module_fits(p, kernel, symbols);
         });
         if (fits) {
-            out.push_back({Status::Ok, name + " matches kernel " + kernel.kernel_release});
+            out.push_back({Status::Ok, name + " matches kernel " + kernel.kernel_release,
+                           latest->release_from_dates ? "Concluded from build dates, the repositories do not say it." : ""});
             continue;
         }
         out.push_back({Status::Fail, "No " + name + " for kernel " + kernel.kernel_release,
@@ -114,31 +122,42 @@ void check_modules(const Update& u, const Platform& pf, const Kernels& kernels, 
     }
 }
 
-void check_nvidia_versions(const Update& u, Findings& out) {  // R5
-    const Package* module = nullptr;
+void check_nvidia_versions(const Update& u, const Kernels& kernels, Findings& out) {  // R5
+    std::set<std::string> symbols, loaded;
     for (const auto& p : u.after)
-        if (!p.module_flavor.empty() && !p.nvidia_driver.empty() &&
-            (!module || compare_versions(p.nvidia_driver, module->nvidia_driver) > 0))
-            module = &p;
-    if (!module) return;
-    std::vector<std::string> wrong;
-    bool userspace = false;
-    for (const auto& p : u.after) {
-        if (!p.module_flavor.empty() || p.nvidia_driver.empty()) continue;
-        userspace = true;
-        if (p.nvidia_driver != module->nvidia_driver) wrong.push_back(p.name + " " + p.nvidia_driver);
+        if (!p.module_flavor.empty()) symbols.insert(p.ksym_provides.begin(), p.ksym_provides.end());
+    // Each kernel loads the newest module that fits it. R4 reports the kernels that have none.
+    for (const Package* k : kernels) {
+        const Package* module = nullptr;
+        for (const auto& p : u.after)
+            if (p.module_flavor == k->kernel_flavor && !p.nvidia_driver.empty() &&
+                (p.compiled_at_install || module_fits(p, *k, symbols)) &&
+                (!module || compare_versions(p.nvidia_driver, module->nvidia_driver) > 0))
+                module = &p;
+        if (module) loaded.insert(module->nvidia_driver);
     }
-    if (!userspace) return;
-    if (wrong.empty())
-        out.push_back({Status::Ok, "NVIDIA module and userspace are both " + module->nvidia_driver});
-    else
-        out.push_back({Status::Fail,
-                       "NVIDIA userspace does not match the kernel module (" + module->nvidia_driver + ")",
-                       join(wrong) + "\nGL, CUDA and nvidia-smi refuse to start on a version mismatch.",
-                       "wait until the repositories carry the same version of both"});
+    for (const auto& driver : loaded) {
+        std::vector<std::string> wrong;
+        bool userspace = false;
+        for (const auto& p : u.after) {
+            if (!p.module_flavor.empty() || p.nvidia_driver.empty()) continue;
+            userspace = true;
+            if (p.nvidia_driver != driver) wrong.push_back(p.name + " " + p.nvidia_driver);
+        }
+        if (!userspace) return;
+        if (wrong.empty())
+            out.push_back({Status::Ok, "NVIDIA module and userspace are both " + driver});
+        else
+            out.push_back({Status::Fail, "NVIDIA userspace does not match the kernel module (" + driver + ")",
+                           join(wrong) + "\nGL, CUDA and nvidia-smi refuse to start on a version mismatch.",
+                           "wait until the repositories carry the same version of both"});
+    }
 }
 
 void check_dkms(const Update& u, const System& s, const Platform& pf, const Kernels& kernels, Findings& out) {  // R6
+    if (!s.dkms_without_source.empty())
+        out.push_back({Status::Warn, "DKMS modules without their source: " + join(s.dkms_without_source),
+                       "They cannot be built for a new kernel."});
     if (s.dkms.empty()) return;
     std::vector<std::string> names;
     bool nvidia = false;
@@ -154,10 +173,12 @@ void check_dkms(const Update& u, const System& s, const Platform& pf, const Kern
             out.push_back({Status::Ok, "DKMS modules are built for " + release, join(names)});
             continue;
         }
+        const bool changes = std::none_of(u.before.begin(), u.before.end(),
+                                          [&](const Package& p) { return p.kernel_release == release; });
         const bool headers = std::any_of(u.after.begin(), u.after.end(),
                                          [&](const Package& p) { return p.headers_release == release; });
         if (!headers)
-            out.push_back({nvidia ? Status::Fail : Status::Warn, "DKMS cannot build " + join(names) + " for " + release,
+            out.push_back({nvidia && changes ? Status::Fail : Status::Warn, "DKMS cannot build " + join(names) + " for " + release,
                            "Its headers will not be installed.",
                            pf.install + k->name + (pf.keeps_old_kernel ? "-devel" : "-headers")});
         else if (pf.dkms_builds_at_boot && !s.dkms_service_enabled)
@@ -179,9 +200,12 @@ void check_removals(const Update& u, const Platform& pf, const Kernels& kernels,
     for (const auto& c : u.changes) {
         if (c.kind != Change::Erase || newest(u.after, c.name)) continue;
         const Package* old = newest(u.before, c.name);
-        if (critical.contains(c.name) || c.name.starts_with("grub2-x86_64-efi") ||
-            (old && !old->module_flavor.empty() && !old->nvidia_driver.empty()))
-            lost.push_back(c.name);
+        // A driver may be replaced by one with another name, such as nvidia by nvidia-open.
+        const bool driver = old && is_nvidia_module(*old) &&
+                            std::none_of(u.after.begin(), u.after.end(), [&](const Package& p) {
+                                return is_nvidia_module(p) && p.module_flavor == old->module_flavor;
+                            });
+        if (critical.contains(c.name) || c.name.starts_with(grub_efi(u.before)) || driver) lost.push_back(c.name);
     }
     for (const Package* k : newest_kernels(u.before))
         if (std::none_of(kernels.begin(), kernels.end(),
@@ -206,7 +230,8 @@ void check_rollback(const Update& u, const System& s, const Platform& pf, Findin
                        "", "make a backup before updating"});
     else if (!snapper)
         out.push_back({Status::Warn, "No automatic rollback: snapper is not configured for /", "",
-                       "sudo snapper -c root create-config /"});
+                       (newest(u.before, "snapper") ? "" : pf.install + "snapper && ") +
+                           "sudo snapper -c root create-config /"});
     else if (!automatic)
         out.push_back({Status::Warn, "The update will not take a snapshot by itself", "",
                        pf.install + pf.snapshot_packages.front()});
@@ -226,7 +251,9 @@ void check_space(const Update& u, const System& s, const Platform& pf, bool new_
             out.push_back({Status::Ok, "Enough space on /", numbers});
     }
 
-    if (!s.boot_space || !new_kernel) return;
+    if (!new_kernel) return;
+    if (!s.unreadable_boot.empty()) out.push_back({Status::Warn, "Cannot read free space on " + s.unreadable_boot});
+    if (!s.boot_space) return;
     const auto& boot = *s.boot_space;
     uint64_t need = 0;
     if (s.boot_entry_bytes) {
@@ -253,9 +280,10 @@ void check_bootloader(const Update& u, const System& s, const Platform& pf, Find
         out.push_back({Status::Fail, point + " is not mounted",
                        "The new kernel would be written where the boot loader does not look.", "sudo mount " + point});
 
-    static const std::map<std::string, std::vector<std::string>> tools = {
-        {"grub2-bls", {"sdbootutil", "grub2-"}}, {"grub2-efi", {"grub2-"}}, {"grub2", {"grub2"}},
-        {"grub", {"grub"}},                      {"systemd-boot", {}},
+    const std::string efi = grub_efi(u.after);
+    const std::map<std::string, std::vector<std::string>> tools = {
+        {"grub2-bls", {"sdbootutil", efi + "-bls"}}, {"grub2-efi", {efi}}, {"grub2", {"grub2"}},
+        {"grub", {"grub"}},                          {"systemd-boot", {}},
     };
     const auto known = tools.find(s.loader);
     if (known == tools.end()) {
@@ -264,11 +292,11 @@ void check_bootloader(const Update& u, const System& s, const Platform& pf, Find
         return;
     }
     std::vector<std::string> missing, touched;
-    for (const auto& prefix : known->second)
-        if (!has_prefix(u.after, prefix)) missing.push_back(prefix);
+    for (const auto& name : known->second)
+        if (!newest(u.after, name)) missing.push_back(name);
     for (const auto& c : u.changes)
         if (c.kind != Change::Erase && (c.name == "shim" || c.name == "sdbootutil" || c.name == "systemd-boot" ||
-                                        c.name == "grub2" || c.name == "grub" || c.name.starts_with("grub2-x86_64-efi")))
+                                        c.name == "grub2" || c.name == "grub" || c.name.starts_with(efi)))
             touched.push_back(c.name);
     if (!missing.empty())
         out.push_back({Status::Fail, "Boot loader " + s.loader + " would lose its tools", join(missing),
@@ -305,10 +333,11 @@ std::vector<Finding> run_checks(const Update& u, const System& s, const Platform
                std::any_of(kernels.begin(), kernels.end(), [&](const Package* k) { return k->name == c.name; });
     });
     check_simulation(u, pf, out);
+    if (!u.simulated) return out;  // the rest would judge the system as it is now
     if (kernels.empty())
-        out.push_back({Status::Warn, "No packaged kernel found", "Kernel module checks were skipped."});
+        out.push_back({Status::Unknown, "No packaged kernel found", "Kernel module checks were skipped."});
     check_modules(u, pf, kernels, out);
-    check_nvidia_versions(u, out);
+    check_nvidia_versions(u, kernels, out);
     check_dkms(u, s, pf, kernels, out);
     check_removals(u, pf, kernels, out);
     check_rollback(u, s, pf, out);

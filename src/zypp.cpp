@@ -48,10 +48,17 @@ struct RepoConfig {
     int priority = 99;
 };
 
-std::vector<RepoConfig> read_repos(const fs::path& root) {
+// What zypp takes for "yes".
+bool is_true(std::string value) {
+    for (char& c : value) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return value == "yes" || value == "true" || value == "on" || value == "always" || std::atoi(value.c_str()) != 0;
+}
+
+std::vector<RepoConfig> read_repos(const fs::path& root, std::vector<std::string>& unreadable) {
     std::vector<RepoConfig> repos;
     for (const auto& file : files_in(root / "etc/zypp/repos.d", ".repo")) {
         std::ifstream in(file);
+        if (!in) unreadable.push_back(file.string());
         for (std::string line; std::getline(in, line);) {
             line = trim(line);
             if (line.starts_with("[") && line.ends_with("]")) {
@@ -61,7 +68,7 @@ std::vector<RepoConfig> read_repos(const fs::path& root) {
             const auto eq = line.find('=');
             if (repos.empty() || line.starts_with("#") || eq == line.npos) continue;
             const std::string key = trim(line.substr(0, eq)), value = trim(line.substr(eq + 1));
-            if (key == "enabled") repos.back().enabled = value == "1" || value == "yes" || value == "true";
+            if (key == "enabled") repos.back().enabled = is_true(value);
             if (key == "priority") repos.back().priority = std::atoi(value.c_str());
         }
     }
@@ -104,7 +111,9 @@ void set_vendor_classes(Pool* pool, const fs::path& root) {
 }
 
 void add_locks(Pool* pool, const fs::path& root, Jobs& jobs, Update& u) {
-    std::ifstream in(root / "etc/zypp/locks");
+    const fs::path file = root / "etc/zypp/locks";
+    std::ifstream in(file);
+    if (!in && fs::exists(file)) u.unreadable.push_back(file.string());
     std::map<std::string, std::string> stanza;
     const auto apply = [&] {
         if (stanza.empty()) return;
@@ -194,7 +203,8 @@ void describe(Package& p) {
     if (p.name.starts_with("kernel-") && p.name.ends_with("-devel") && p.name.size() > 13)
         p.headers_release = without_rebuild(p.evr) + "-" + p.name.substr(7, p.name.size() - 13);
     for (const char* part : {"nvidia-gl-G", "nvidia-compute-G", "nvidia-common-G", "nvidia-video-G",
-                             "nvidia-compute-utils-G", "libnvidia-gpucomp-G"})
+                             "nvidia-compute-utils-G", "libnvidia-gpucomp-G", "nvidia-glG", "nvidia-computeG",
+                             "x11-video-nvidiaG"})
         if (p.name.starts_with(part)) p.nvidia_driver = version_only(p.evr);
 }
 
@@ -204,13 +214,15 @@ std::optional<time_t> mtime(const fs::path& file) {
     return st.st_mtime;
 }
 
-void read_cache_age(const fs::path& root, Update& u) {
+void read_cache_age(const fs::path& root, const std::vector<std::string>& repos, Update& u) {
     // zypp touches repomd.xml whenever it checks a repository, even if nothing changed.
-    std::error_code ec;
-    std::optional<time_t> checked;
-    for (const auto& repo : fs::directory_iterator(root / "var/cache/zypp/raw", ec))
-        if (const auto t = mtime(repo.path() / "repodata/repomd.xml")) checked = std::max(checked.value_or(0), *t);
-    if (checked) u.metadata_age_days = std::difftime(std::time(nullptr), *checked) / 86400;
+    for (const auto& repo : repos)
+        if (const auto t = mtime(root / "var/cache/zypp/raw" / repo / "repodata/repomd.xml")) {
+            const double age = std::difftime(std::time(nullptr), *t) / 86400;
+            if (u.metadata_age_days && age <= *u.metadata_age_days) continue;
+            u.metadata_age_days = age;
+            u.oldest_repo = repo;
+        }
 
     const auto cached = mtime(root / "var/cache/zypp/solv/@System/solv");
     for (const char* db : {"Packages.db", "rpmdb.sqlite"})
@@ -341,21 +353,22 @@ Update simulate_update(const fs::path& root) {
     if (!load(pool.get(), cache / "@System/solv", "@System", 99, true))
         throw std::runtime_error("no zypp cache at " + (cache / "@System/solv").string() +
                                  " (is this openSUSE? try: sudo zypper refresh)");
-    std::vector<std::string> without_cache;
-    int loaded = 0;
-    for (const auto& repo : read_repos(root)) {
+    if (pool->installed->nsolvables == 0) throw std::runtime_error("the list of installed packages is empty");
+    std::vector<std::string> without_cache, unreadable, loaded;
+    for (const auto& repo : read_repos(root, unreadable)) {
         if (!repo.enabled) continue;
         std::string dir = repo.alias;
         std::replace(dir.begin(), dir.end(), '/', '_');
         if (load(pool.get(), cache / dir / "solv", repo.alias, repo.priority, false))
-            loaded++;
+            loaded.push_back(dir);
         else
             without_cache.push_back(repo.alias);
     }
-    if (!loaded) throw std::runtime_error("no cached repository metadata (try: sudo zypper refresh)");
+    if (loaded.empty()) throw std::runtime_error("no cached repository metadata (try: sudo zypper refresh)");
 
     Update u = solve(pool.get(), root);
     u.repos_without_cache = std::move(without_cache);
-    read_cache_age(root, u);
+    u.unreadable.insert(u.unreadable.end(), unreadable.begin(), unreadable.end());
+    read_cache_age(root, loaded, u);
     return u;
 }

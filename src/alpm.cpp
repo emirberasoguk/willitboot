@@ -36,11 +36,13 @@ std::vector<std::string> words(const std::string& s) {
 
 struct Config {
     std::vector<std::string> repos, ignored_packages, ignored_groups, architectures;
+    std::map<std::string, int> usage;  // only repositories that limit it
+    fs::path dbpath = "var/lib/pacman";
 };
 
 void read_config(const fs::path& root, const fs::path& file, Config& config, std::string& section, int depth = 0) {
     std::ifstream in(file);
-    if (!in && depth == 0) throw std::runtime_error("cannot read " + file.string());
+    if (!in) throw std::runtime_error("cannot read " + file.string());
     for (std::string line; std::getline(in, line);) {
         line = trim(line);
         if (line.starts_with("[") && line.ends_with("]")) {
@@ -56,15 +58,25 @@ void read_config(const fs::path& root, const fs::path& file, Config& config, std
         };
         if (key == "Include" && depth < 10) {
             glob_t found{};
+            std::vector<std::string> files;
             const std::string pattern = (root / fs::path(value).relative_path()).string();
             if (glob(pattern.c_str(), 0, nullptr, &found) == 0)
-                for (size_t i = 0; i < found.gl_pathc; i++)
-                    read_config(root, found.gl_pathv[i], config, section, depth + 1);
+                files.assign(found.gl_pathv, found.gl_pathv + found.gl_pathc);
             globfree(&found);
+            for (const auto& included : files) read_config(root, included, config, section, depth + 1);
         } else if (section == "options") {
             if (key == "IgnorePkg") add(config.ignored_packages);
             if (key == "IgnoreGroup") add(config.ignored_groups);
             if (key == "Architecture") add(config.architectures);
+            if (key == "DBPath") config.dbpath = fs::path(value).relative_path();
+        } else if (key == "Usage") {
+            static const std::map<std::string, int> names = {{"Sync", ALPM_DB_USAGE_SYNC},
+                                                             {"Search", ALPM_DB_USAGE_SEARCH},
+                                                             {"Install", ALPM_DB_USAGE_INSTALL},
+                                                             {"Upgrade", ALPM_DB_USAGE_UPGRADE},
+                                                             {"All", ALPM_DB_USAGE_ALL}};
+            for (const auto& w : words(value))
+                if (const auto it = names.find(w); it != names.end()) config.usage[section] |= it->second;
         }
     }
 }
@@ -82,8 +94,8 @@ std::optional<time_t> newest_database(const fs::path& dbpath) {
 
 // `checkupdates` keeps its own fresh copy of the databases, so nobody has to run the risky
 // `pacman -Sy`. Used only when it belongs to this user: /tmp is open to everyone.
-fs::path choose_dbpath(const fs::path& root) {
-    const fs::path system = root / "var/lib/pacman";
+fs::path choose_dbpath(const fs::path& root, const fs::path& configured) {
+    const fs::path system = root / configured;
     if (root != "/") return system;
     fs::path copy;
     if (const char* set = std::getenv("CHECKUPDATES_DB")) {
@@ -116,15 +128,14 @@ bool owns_kernel_image(alpm_pkg_t* pkg, const std::string& release) {
            alpm_filelist_contains(alpm_pkg_get_files(pkg), ("usr/lib/modules/" + release + "/vmlinuz").c_str());
 }
 
-// 1:7.3.9.arch1-1 -> 7.3.9-arch1-1
+// 1:7.3.9.arch1-1 -> 7.3.9-arch1-1, and as the kernel always has three numbers, 6.18.arch1-1 -> 6.18.0-arch1-1
 std::string version_in_release(std::string version) {
     version.erase(0, version.find(':') + 1);
-    for (size_t i = 1; i < version.size(); i++)
-        if (version[i - 1] == '.' && std::isalpha(static_cast<unsigned char>(version[i]))) {
-            version[i - 1] = '-';
-            break;
-        }
-    return version;
+    const size_t end = std::min(version.find_first_not_of("0123456789."), version.size());
+    std::string numbers = version.substr(0, end), rest = version.substr(end);
+    if (numbers.ends_with('.')) numbers.pop_back();
+    if (std::count(numbers.begin(), numbers.end(), '.') == 1) numbers += ".0";
+    return numbers + (rest.empty() || rest[0] == '-' ? "" : "-") + rest;
 }
 
 // Distributions add their own ending to the version: "-lts", "-zen", "-cachyos", "-MANJARO".
@@ -189,8 +200,8 @@ Analysis analyse_installed(alpm_handle_t* handle) {
             if (const std::string dep = static_cast<alpm_depend_t*>(d->data)->name; a.kernels.contains(dep)) kernel = dep;
         for (const auto& [k, r] : a.kernels)
             if (kernel.empty() && r == release) kernel = k;
-        if (kernel.empty()) continue;
-        a.module_kernels[name] = kernel;
+        // Without a kernel the release stands in, so that the report can name what is missing.
+        a.module_kernels[name] = kernel.empty() ? release : kernel;
         a.module_releases[name] = release;
     }
     return a;
@@ -201,6 +212,7 @@ Analysis analyse_installed(alpm_handle_t* handle) {
 // The repository's kernel counts even when IgnorePkg keeps it from being installed.
 std::string release_by_build_date(alpm_handle_t* handle, alpm_pkg_t* module, const std::string& kernel,
                                   const Analysis& a) {
+    if (!a.kernels.contains(kernel)) return "";
     const auto built = alpm_pkg_get_builddate(module);
     alpm_pkg_t* installed = alpm_db_get_pkg(alpm_get_localdb(handle), kernel.c_str());
     for (alpm_list_t* db = alpm_get_syncdbs(handle); db; db = db->next) {
@@ -213,6 +225,20 @@ std::string release_by_build_date(alpm_handle_t* handle, alpm_pkg_t* module, con
     return built >= alpm_pkg_get_builddate(installed) ? a.kernels.at(kernel) : "";
 }
 
+// The kernel a package's modules are for. Of a package that was not installed before there is no
+// file list, but it says which one it replaces or which kernel it wants.
+std::string kernel_of_module(alpm_pkg_t* pkg, const Analysis& a, bool known) {
+    const std::string name = alpm_pkg_get_name(pkg);
+    if (const auto m = a.module_kernels.find(name); m != a.module_kernels.end()) return m->second;
+    if (known) return "";
+    bool module = name.find("nvidia") != name.npos;
+    for (alpm_list_t* r = alpm_pkg_get_replaces(pkg); r; r = r->next)
+        module |= a.module_kernels.contains(static_cast<alpm_depend_t*>(r->data)->name);
+    for (alpm_list_t* d = alpm_pkg_get_depends(pkg); module && d; d = d->next)
+        if (const std::string dep = static_cast<alpm_depend_t*>(d->data)->name; a.kernels.contains(dep)) return dep;
+    return "";
+}
+
 Package to_package(alpm_handle_t* handle, alpm_pkg_t* pkg, const Analysis& a, bool installed) {
     const char* arch = alpm_pkg_get_arch(pkg);
     Package p{alpm_pkg_get_name(pkg), alpm_pkg_get_version(pkg), arch ? arch : ""};
@@ -223,9 +249,10 @@ Package to_package(alpm_handle_t* handle, alpm_pkg_t* pkg, const Analysis& a, bo
     if (p.name.ends_with("-headers"))
         if (const std::string kernel = p.name.substr(0, p.name.size() - 8); a.kernels.contains(kernel))
             p.headers_release = a.release(kernel, p.evr);
-    if (const auto m = a.module_kernels.find(p.name); m != a.module_kernels.end()) {
-        p.module_flavor = m->second;
-        p.module_release = installed ? a.module_releases.at(p.name) : release_by_build_date(handle, pkg, m->second, a);
+    const bool known = alpm_db_get_pkg(alpm_get_localdb(handle), p.name.c_str());
+    if (p.module_flavor = kernel_of_module(pkg, a, known); !p.module_flavor.empty()) {
+        p.release_from_dates = !installed;
+        p.module_release = installed ? a.module_releases.at(p.name) : release_by_build_date(handle, pkg, p.module_flavor, a);
     }
     if (!p.module_flavor.empty())
         p.nvidia_driver = required_driver(pkg);
@@ -233,6 +260,9 @@ Package to_package(alpm_handle_t* handle, alpm_pkg_t* pkg, const Analysis& a, bo
         p.nvidia_driver = version_only(p.evr);
     return p;
 }
+
+// Corrupt metadata must not overflow the sums.
+int64_t size_of(off_t bytes) { return std::clamp<int64_t>(bytes, 0, int64_t(1) << 40); }
 
 void answer(void*, alpm_question_t* question) {
     // pacman's own defaults: replace packages, take the first provider, refuse the rest.
@@ -271,7 +301,7 @@ const Platform& platform() {
         .hold = "",  // Arch does not support partial updates
         .install = "sudo pacman -S --needed ",
         .free_space = "sudo pacman -Sc",
-        .problem_advice = "pacman changes nothing until this is solved. See https://archlinux.org/news",
+        .problem_advice = "what comes after it was not checked, even if pacman offers to go on. See https://archlinux.org/news",
         .snapshot_packages = {"snap-pac", "timeshift-autosnap"},
         .keeps_old_kernel = false,
         .remove_old_kernels = "free some space there, for example an unused fallback initramfs",
@@ -286,7 +316,11 @@ Update simulate_update(const fs::path& root) {
     Config config;
     std::string section;
     read_config(root, root / "etc/pacman.conf", config, section);
-    const fs::path dbpath = choose_dbpath(root);
+    const fs::path dbpath = choose_dbpath(root, config.dbpath);
+
+    // libalpm would create a missing database, and willitboot never writes.
+    if (!fs::exists(dbpath / "local/ALPM_DB_VERSION"))
+        throw std::runtime_error("no installed packages in " + (dbpath / "local").string());
 
     alpm_errno_t error{};
     std::unique_ptr<alpm_handle_t, int (*)(alpm_handle_t*)> handle(
@@ -305,8 +339,13 @@ Update simulate_update(const fs::path& root) {
     int loaded = 0;
     for (const auto& repo : config.repos) {
         // Signatures are pacman's job when it installs. Here the databases are only read.
-        alpm_db_t* db = fs::exists(dbpath / "sync" / (repo + ".db")) ? alpm_register_syncdb(h, repo.c_str(), 0) : nullptr;
-        if (db && alpm_db_get_pkgcache(db))
+        // An interrupted download may leave a file of no size, which libalpm takes for an empty one.
+        std::error_code ec;
+        const auto size = fs::file_size(dbpath / "sync" / (repo + ".db"), ec);
+        alpm_db_t* db = !ec && size > 0 ? alpm_register_syncdb(h, repo.c_str(), 0) : nullptr;
+        if (const auto usage = config.usage.find(repo); db && usage != config.usage.end())
+            alpm_db_set_usage(db, usage->second);
+        if (db && (alpm_db_get_pkgcache(db) || alpm_errno(h) == ALPM_ERR_OK))  // it may be empty
             loaded++;
         else
             u.repos_without_cache.push_back(repo);
@@ -321,12 +360,15 @@ Update simulate_update(const fs::path& root) {
         after[u.before.back().name] = u.before.back();
     }
 
+    if (u.before.empty()) throw std::runtime_error("no installed packages in " + (dbpath / "local").string());
+
     // Nothing is ever committed, so no lock is needed and nothing can change.
     if (alpm_trans_init(h, ALPM_TRANS_FLAG_NOLOCK) != 0)
         throw std::runtime_error(std::string("cannot start a simulation: ") + alpm_strerror(alpm_errno(h)));
     alpm_list_t* problems = nullptr;
     if (alpm_sync_sysupgrade(h, 0) != 0 || alpm_trans_prepare(h, &problems) != 0) {
         describe_problems(h, problems, u);
+        u.simulated = false;
     } else {
         std::map<std::string, alpm_pkg_t*> incoming;
         for (alpm_list_t* i = alpm_trans_get_add(h); i; i = i->next)
@@ -334,7 +376,7 @@ Update simulate_update(const fs::path& root) {
         for (alpm_list_t* i = alpm_trans_get_remove(h); i; i = i->next) {
             auto* pkg = static_cast<alpm_pkg_t*>(i->data);
             const std::string name = alpm_pkg_get_name(pkg);
-            u.installed_growth_bytes -= alpm_pkg_get_isize(pkg);
+            u.installed_growth_bytes -= size_of(alpm_pkg_get_isize(pkg));
             u.changes.push_back({Change::Erase, name, alpm_pkg_get_version(pkg), ""});
             after.erase(name);
         }
@@ -348,9 +390,9 @@ Update simulate_update(const fs::path& root) {
                                                     : Change::Replace,
                                  name, old == after.end() ? "" : old->second.evr, version});
             if (alpm_pkg_t* current = alpm_db_get_pkg(alpm_get_localdb(h), name.c_str()))
-                u.installed_growth_bytes -= alpm_pkg_get_isize(current);
-            u.installed_growth_bytes += alpm_pkg_get_isize(pkg);
-            u.download_bytes += alpm_pkg_get_size(pkg);
+                u.installed_growth_bytes -= size_of(alpm_pkg_get_isize(current));
+            u.installed_growth_bytes += size_of(alpm_pkg_get_isize(pkg));
+            u.download_bytes += size_of(alpm_pkg_get_size(pkg));
             after[name] = to_package(h, pkg, analysis, false);
         }
     }

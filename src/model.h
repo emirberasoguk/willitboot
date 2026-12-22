@@ -17,6 +17,7 @@ struct Package {
     // which stays empty when the backend can only say that it is not the current one.
     std::string module_flavor = {}, module_release = {};
     bool compiled_at_install = false;
+    bool release_from_dates = false;  // module_release was concluded from build dates
     // Headers for building modules: the kernel release they belong to.
     std::string headers_release = {};
     // NVIDIA driver version, for kernel modules and for the userspace that must match them.
@@ -35,11 +36,14 @@ struct Update {
     std::vector<Package> before, after;
     std::vector<Change> changes;
     std::vector<std::string> problems;
+    bool simulated = true;  // false: the solver gave up, `after` is still the old system
     std::vector<std::string> repos_without_cache;
     std::vector<std::string> unsupported_locks;
+    std::vector<std::string> unreadable;  // configuration files
     uint64_t download_bytes = 0;
     int64_t installed_growth_bytes = 0;
-    std::optional<double> metadata_age_days;
+    std::optional<double> metadata_age_days;  // of the oldest repository
+    std::string oldest_repo;                  // when they are refreshed one by one
     bool installed_cache_outdated = false;
 };
 
@@ -76,8 +80,10 @@ struct System {
     std::string loader;  // grub2-bls, systemd-boot, grub2-efi, grub2, grub; empty when unknown
     std::optional<Space> root_space;
     std::optional<Space> boot_space;  // only when kernels live on their own partition
+    std::string unreadable_boot;      // mounted, but its free space cannot be read
     std::optional<uint64_t> boot_entry_bytes;  // largest kernel + initrd, when readable
     std::vector<std::string> unmounted_boot;   // in fstab but not mounted
     std::vector<DkmsModule> dkms;
+    std::vector<std::string> dkms_without_source;
     bool dkms_service_enabled = false;
 };
